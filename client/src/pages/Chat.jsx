@@ -1,85 +1,96 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useNavigate } from "react-router-dom";
 
 import { io } from "socket.io-client";
 
-import { useRef } from "react";
-
 import API from "../api/axios";
 
-const socket = io("http://localhost:5000");
+import StatsCard from "../components/StatsCard";
+import MessageList from "../components/MessageList";
+import Chatbox from "../components/Chatbox";
+
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL;
 
 function Chat() {
   const navigate = useNavigate();
 
-  const userInfo = JSON.parse(localStorage.getItem("userInfo"));
+  const [userInfo] = useState(() =>
+    JSON.parse(localStorage.getItem("userInfo"))
+  );
 
   const [messages, setMessages] = useState([]);
 
-  const [message, setMessage] = useState("");
+  const [connected, setConnected] = useState(false);
 
   const [stats, setStats] = useState({
     totalUsers: 0,
     totalChats: 0,
   });
 
-  const bottomRef = useRef(null);
+  const socketRef = useRef(null);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: "smooth",
-    });
-  }, [messages]);
+  const logoutHandler = useCallback(() => {
+    localStorage.removeItem("userInfo");
+
+    navigate("/");
+  }, [navigate]);
 
   // REDIRECT IF NOT LOGGED IN
   useEffect(() => {
     if (!userInfo) {
       navigate("/");
     }
-  }, []);
+  }, [userInfo, navigate]);
 
-  // FETCH OLD MESSAGES
+  // FETCH OLD MESSAGES + STATS
   useEffect(() => {
-    const fetchMessages = async () => {
-      try {
-        const res = await API.get("/chat/messages", {
-          headers: {
-            Authorization: `Bearer ${userInfo.token}`,
-          },
-        });
+    if (!userInfo) return;
 
-        setMessages(res.data);
+    const headers = { Authorization: `Bearer ${userInfo.token}` };
+
+    const fetchInitialData = async () => {
+      try {
+        const [messagesRes, statsRes] = await Promise.all([
+          API.get("/chat/messages", { headers }),
+          API.get("/chat/stats", { headers }),
+        ]);
+
+        setMessages(messagesRes.data);
+
+        setStats(statsRes.data);
       } catch (error) {
+        if (error.response?.status === 401) {
+          logoutHandler();
+        }
         console.log(error);
       }
     };
 
-    fetchMessages();
-  }, []);
+    fetchInitialData();
+  }, [userInfo, logoutHandler]);
 
-  // FETCH STATS
+  // SOCKET CONNECTION (authenticated with the JWT)
   useEffect(() => {
-    const fetchStats = async () => {
-      try {
-        const res = await API.get("/chat/stats", {
-          headers: {
-            Authorization: `Bearer ${userInfo.token}`,
-          },
-        });
+    if (!userInfo) return;
 
-        setStats(res.data);
-      } catch (error) {
-        console.log(error);
+    const socket = io(SOCKET_URL, {
+      auth: { token: userInfo.token },
+    });
+
+    socketRef.current = socket;
+
+    socket.on("connect", () => setConnected(true));
+
+    socket.on("disconnect", () => setConnected(false));
+
+    socket.on("connect_error", (error) => {
+      console.log(error.message);
+
+      if (error.message.startsWith("Authentication error")) {
+        logoutHandler();
       }
-    };
-
-    fetchStats();
-  }, []);
-
-  // SOCKET CONNECTION
-  useEffect(() => {
-    socket.emit("join", userInfo.name);
+    });
 
     // RECEIVE MESSAGE
     socket.on("receive_message", (data) => {
@@ -95,10 +106,7 @@ function Chat() {
     socket.on("user_joined", (data) => {
       setMessages((prev) => [
         ...prev,
-        {
-          senderName: "System",
-          message: data.message,
-        },
+        { system: true, message: data.message },
       ]);
     });
 
@@ -106,45 +114,36 @@ function Chat() {
     socket.on("user_left", (data) => {
       setMessages((prev) => [
         ...prev,
-        {
-          senderName: "System",
-          message: data.message,
-        },
+        { system: true, message: data.message },
       ]);
     });
 
     return () => {
-      socket.off("receive_message");
-      socket.off("user_joined");
-      socket.off("user_left");
+      socket.disconnect();
     };
-  }, []);
+  }, [userInfo, logoutHandler]);
 
-  // SEND MESSAGE
-  const sendMessage = () => {
-    if (!message.trim()) return;
-
-    socket.emit("send_message", {
-      senderId: userInfo._id,
-      senderName: userInfo.name,
-      message,
-    });
-
-    setMessage("");
+  // SEND MESSAGE (sender identity is taken from the token on the server)
+  const sendMessage = (message) => {
+    socketRef.current?.emit("send_message", { message });
   };
 
-  // LOGOUT
-  const logoutHandler = () => {
-    localStorage.removeItem("userInfo");
-
-    navigate("/");
-  };
+  if (!userInfo) return null;
 
   return (
     <div className="min-h-screen bg-gray-100 p-4">
       {/* TOP BAR */}
       <div className="flex justify-between items-center mb-4">
-        <h1 className="text-2xl font-bold">Global Chat Room</h1>
+        <div>
+          <h1 className="text-2xl font-bold">Global Chat Room</h1>
+
+          <p className="text-sm text-gray-500">
+            Logged in as {userInfo.name}{" "}
+            <span className={connected ? "text-green-600" : "text-red-500"}>
+              ● {connected ? "online" : "offline"}
+            </span>
+          </p>
+        </div>
 
         <button
           onClick={logoutHandler}
@@ -156,57 +155,16 @@ function Chat() {
 
       {/* STATS */}
       <div className="flex gap-4 mb-4">
-        <div className="bg-white p-4 rounded shadow">
-          Total Users: {stats.totalUsers}
-        </div>
+        <StatsCard label="Total Users" value={stats.totalUsers} />
 
-        <div className="bg-white p-4 rounded shadow">
-          Total Chats: {stats.totalChats}
-        </div>
+        <StatsCard label="Total Chats" value={stats.totalChats} />
       </div>
 
       {/* MESSAGES */}
-      <div className="bg-white h-[500px] overflow-y-auto p-4 rounded shadow">
-        {messages.map((msg, index) => (
-          <div
-            key={index}
-            className={`mb-3 p-2 rounded w-fit max-w-[80%]
-  ${
-    msg.senderName === userInfo.name
-      ? "bg-black text-white ml-auto"
-      : "bg-gray-200"
-  }`}
-          >
-            <div className="font-bold text-sm">{msg.senderName}</div>
-
-            <div>{msg.message}</div>
-          </div>
-        ))}
-      </div>
+      <MessageList messages={messages} currentUserId={userInfo._id} />
 
       {/* INPUT */}
-      <div className="flex gap-2 mt-4">
-        <input
-          type="text"
-          placeholder="Type message..."
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              sendMessage();
-            }
-          }}
-          className="flex-1 border p-3 rounded"
-        />
-        <div ref={bottomRef}></div>
-
-        <button
-          onClick={sendMessage}
-          className="bg-black text-white px-6 rounded"
-        >
-          Send
-        </button>
-      </div>
+      <Chatbox onSend={sendMessage} disabled={!connected} />
     </div>
   );
 }

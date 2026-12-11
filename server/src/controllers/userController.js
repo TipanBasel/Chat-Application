@@ -1,3 +1,5 @@
+const bcrypt = require("bcryptjs");
+
 const User = require("../models/User");
 
 
@@ -45,7 +47,7 @@ const getUserById = async (req, res) => {
 const updateUser = async (req, res) => {
   try {
 
-    const { name, email } = req.body;
+    const { name, email, password, role } = req.body;
 
     const user = await User.findById(req.params.id);
 
@@ -55,8 +57,33 @@ const updateUser = async (req, res) => {
       });
     }
 
+    if (email && email !== user.email) {
+      const emailTaken = await User.findOne({ email });
+
+      if (emailTaken) {
+        return res.status(400).json({
+          message: "Email already in use",
+        });
+      }
+    }
+
     user.name = name || user.name;
     user.email = email || user.email;
+
+    if (password) {
+      const salt = await bcrypt.genSalt(10);
+      user.password = await bcrypt.hash(password, salt);
+    }
+
+    // only admins may change roles
+    if (role) {
+      if (req.user.role !== "admin") {
+        return res.status(403).json({
+          message: "Forbidden: only admins can change roles",
+        });
+      }
+      user.role = role;
+    }
 
     const updatedUser = await user.save();
 
@@ -64,6 +91,7 @@ const updateUser = async (req, res) => {
       _id: updatedUser._id,
       name: updatedUser.name,
       email: updatedUser.email,
+      role: updatedUser.role,
     });
 
   } catch (error) {
